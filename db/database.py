@@ -4,10 +4,12 @@ from pathlib import Path
 db_path = Path(__file__).parent / "kiosk.db"
 schema_path = Path(__file__).parent / "schema.sql"
 
+
 def init_db():
     with sqlite3.connect(db_path) as conn:
         conn.executescript(schema_path.read_text(encoding="utf-8"))
     print(f"Database initialized successfully at: {db_path}")
+
 
 if __name__ == "__main__":
     init_db()

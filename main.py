@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from fastapi import HTTPException
 
 STORE_TZ = ZoneInfo("America/New_York")
-PROMO_DAYS = {6, 0, 1}  # Sunday (6), Monday (0), Tuesday (1)
+PROMO_DAYS = {0, 1}  # Monday (0), Tuesday (1)
 
 # Angels Brows Shaping — 1356 U St NW, Washington, DC 20009
 STORE_LAT = 38.9169
@@ -33,15 +33,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-VISIT_MILESTONE = 10  # Every 6th visit = reward
+VISIT_MILESTONE = 10  # Every 10th visit = reward
 
 
 class CheckInRequest(BaseModel):
     name: str
     phone_number: str
     referred_phone: Optional[str] = None
-    longitude : Optional[float] = None
-    latitude : Optional[float] = None
+    longitude: Optional[float] = None
+    latitude: Optional[float] = None
 
 
 class RedeemRequest(BaseModel):
@@ -54,32 +54,44 @@ def get_db_connection():
 
 
 def normalize_phone(raw_phone: str) -> str:
-    numbers = re.sub(r'\D', '', raw_phone)
-    if len(numbers) == 11 and numbers.startswith('1'):
+    numbers = re.sub(r"\D", "", raw_phone)
+    if len(numbers) == 11 and numbers.startswith("1"):
         numbers = numbers[1:]
     if len(numbers) != 10:
-        raise HTTPException(status_code=400, detail="Phone number must be 10 digits long.")
+        raise HTTPException(
+            status_code=400, detail="Phone number must be 10 digits long."
+        )
     return numbers
 
-def haversine_meters(lat1:float,long1:float,lat2:float,long2:float) -> float:
+
+def haversine_meters(lat1: float, long1: float, lat2: float, long2: float) -> float:
     """Return great-circle distance in meters between two GPS coordinates."""
     r = 6_371_000.0  # Earth radius in meters
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
     d_phi = math.radians(lat2 - lat1)
     d_lambda = math.radians(long2 - long1)
     a = (
-        math.sin(d_phi/2)**2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda/2) ** 2
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
     )
-    return 2 * r * math.atan2(math.sqrt(a),math.sqrt(1-a))
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
-@app.post('/api/checkin')
+
+@app.post("/api/checkin")
 def check_in(payload: CheckInRequest):
     if payload.latitude is None or payload.longitude is None:
-        raise HTTPException(status_code= 400, detail = "Location access is required to check in at Angels Brows Shaping.")
-    distance_m = haversine_meters(payload.latitude,payload.longitude, STORE_LAT, STORE_LON)
+        raise HTTPException(
+            status_code=400,
+            detail="Location access is required to check in at Angels Brows Shaping.",
+        )
+    distance_m = haversine_meters(
+        payload.latitude, payload.longitude, STORE_LAT, STORE_LON
+    )
     if distance_m > MAX_DISTANCE_METERS:
-        raise HTTPException(status_code= 400, detail = "You must be at Angels Brows Shaping (1356 U St NW) to check in!")
+        raise HTTPException(
+            status_code=400,
+            detail="You must be at Angels Brows Shaping (1356 U St NW) to check in!",
+        )
     phone = normalize_phone(payload.phone_number)
     clean_name = payload.name.strip()
     conn = get_db_connection()
@@ -95,25 +107,31 @@ def check_in(payload: CheckInRequest):
             if payload.referred_phone:
                 referred_phone = normalize_phone(payload.referred_phone)
                 if referred_phone == phone:
-                    raise HTTPException(status_code=400, detail="You cannot refer yourself.")
-                cursor.execute("SELECT * FROM customers WHERE phone_number = %s", (referred_phone,))
+                    raise HTTPException(
+                        status_code=400, detail="You cannot refer yourself."
+                    )
+                cursor.execute(
+                    "SELECT * FROM customers WHERE phone_number = %s", (referred_phone,)
+                )
                 referred_user = cursor.fetchone()
                 if referred_user is None:
-                    raise HTTPException(status_code=400, detail="Referred user does not exist.")
+                    raise HTTPException(
+                        status_code=400, detail="Referred user does not exist."
+                    )
                 else:
-                    referrer_id = referred_user['id']
+                    referrer_id = referred_user["id"]
                     cursor.execute(
                         "UPDATE customers SET available_discounts = available_discounts + 1 WHERE id = %s",
-                        (referrer_id,)
+                        (referrer_id,),
                     )
                     cursor.execute(
                         "INSERT INTO rewards (customer_id, reason) VALUES(%s, %s)",
-                        (referrer_id, 'REFERRAL')
+                        (referrer_id, "REFERRAL"),
                     )
 
             cursor.execute(
                 "INSERT INTO customers (name, phone_number, visits_count, referred_by) VALUES(%s, %s, %s, %s) RETURNING id",
-                (clean_name, phone, 1, referrer_id)
+                (clean_name, phone, 1, referrer_id),
             )
             customer_id = cursor.fetchone()["id"]
             visits_count = 1
@@ -123,16 +141,19 @@ def check_in(payload: CheckInRequest):
             customer_id = existing_user["id"]
             today_local = datetime.now(STORE_TZ).date()
             cursor.execute(
-                "SELECT 1 FROM visits WHERE customer_id = %s AND (created_at AT TIME ZONE 'America/New_York'):: date= %s LIMIT 1",(customer_id,today_local),
+                "SELECT 1 FROM visits WHERE customer_id = %s AND (created_at AT TIME ZONE 'America/New_York'):: date= %s LIMIT 1",
+                (customer_id, today_local),
             )
             if cursor.fetchone() is not None:
-                raise HTTPException(status_code = 400,
-                                    detail = "You've already checked in today! Come back on your next visit to earn more points. See you soon")
+                raise HTTPException(
+                    status_code=400,
+                    detail="You've already checked in today! Come back on your next visit to earn more points. See you soon",
+                )
             visits_count = existing_user["visits_count"] + 1
             available_discounts = existing_user["available_discounts"]
             cursor.execute(
                 "UPDATE customers SET visits_count = %s WHERE id = %s",
-                (visits_count, customer_id)
+                (visits_count, customer_id),
             )
 
         cursor.execute("INSERT INTO visits (customer_id) VALUES (%s)", (customer_id,))
@@ -143,11 +164,11 @@ def check_in(payload: CheckInRequest):
             available_discounts += 1
             cursor.execute(
                 "UPDATE customers SET available_discounts = %s WHERE id = %s",
-                (available_discounts, customer_id)
+                (available_discounts, customer_id),
             )
             cursor.execute(
                 "INSERT INTO rewards (customer_id, reason) VALUES(%s, %s)",
-                (customer_id, 'VISIT')
+                (customer_id, "VISIT"),
             )
         else:
             visits_away = VISIT_MILESTONE - remainder
@@ -174,8 +195,9 @@ def check_in(payload: CheckInRequest):
         "referral_message": (
             f"Sweet! {referred_user['name']} just earned 20% off for referring you. "
             f"Refer a friend on your next visit to earn 20% off too!"
-            if referred_user else None
-            )
+            if referred_user
+            else None
+        ),
     }
 
 
@@ -195,42 +217,52 @@ def evaluate_off_peak_promo(now: Optional[datetime] = None) -> dict:
     return {
         "promo_eligible": promo_eligible,
         "promo_reason": promo_reason,
-        "promo_message": "Off-Peak Special: Show this screen at checkout for 10% off today!" if promo_eligible else None
+        "promo_message": (
+            "Off-Peak Special: Show this screen at checkout for 10% off today!"
+            if promo_eligible
+            else None
+        ),
     }
 
 
-@app.post('/api/redeem')
+@app.post("/api/redeem")
 def redeem_discount(payload: RedeemRequest):
     phone_number = normalize_phone(payload.phone_number)
     conn = get_db_connection()
     cursor = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     try:
-        cursor.execute("SELECT * FROM customers WHERE phone_number = %s", (phone_number,))
+        cursor.execute(
+            "SELECT * FROM customers WHERE phone_number = %s", (phone_number,)
+        )
         existing_user = cursor.fetchone()
 
         if existing_user is None:
             raise HTTPException(status_code=400, detail="Customer does not exist.")
 
         if existing_user["available_discounts"] <= 0:
-            raise HTTPException(status_code=400, detail="No available discounts to redeem.")
+            raise HTTPException(
+                status_code=400, detail="No available discounts to redeem."
+            )
 
         customer_id = existing_user["id"]
         cursor.execute(
             "SELECT id FROM rewards WHERE customer_id = %s AND status = 'AVAILABLE' ORDER BY id ASC LIMIT 1",
-            (customer_id,)
+            (customer_id,),
         )
         reward_row = cursor.fetchone()
         if reward_row is None:
-            raise HTTPException(status_code=400, detail="No available rewards to redeem.")
+            raise HTTPException(
+                status_code=400, detail="No available rewards to redeem."
+            )
 
         reward_id = reward_row["id"]
         cursor.execute(
             "UPDATE rewards SET status = %s, redeemed_at = CURRENT_TIMESTAMP WHERE id = %s",
-            ("REDEEMED", reward_id)
+            ("REDEEMED", reward_id),
         )
         cursor.execute(
             "UPDATE customers SET available_discounts = available_discounts - 1 WHERE id = %s",
-            (customer_id,)
+            (customer_id,),
         )
         conn.commit()
     except HTTPException:
@@ -246,5 +278,5 @@ def redeem_discount(payload: RedeemRequest):
     return {
         "name": existing_user["name"],
         "message": "Discount redeemed successfully.",
-        "available_discounts": existing_user["available_discounts"] - 1
+        "available_discounts": existing_user["available_discounts"] - 1,
     }
